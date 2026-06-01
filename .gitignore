@@ -1,0 +1,10 @@
+.idea/
+.vscode/
+node_modules/
+dist/
+target/
+uploads/*
+!uploads/.gitkeep
+.env
+.tools/
+*.log

@@ -1,0 +1,37 @@
+server:
+  port: ${SERVER_PORT:8080}
+  servlet:
+    encoding:
+      charset: UTF-8
+      enabled: true
+      force: true
+
+spring:
+  application:
+    name: insar-monitor
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:3306/insar_monitor?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:78720}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      minimum-idle: 2
+  servlet:
+    multipart:
+      max-file-size: ${MAX_FILE_SIZE:512MB}
+      max-request-size: ${MAX_REQUEST_SIZE:512MB}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+insar:
+  storage:
+    upload-dir: ${UPLOAD_DIR:${user.dir}/../uploads}
+    public-prefix: /uploads
+  security:
+    jwt-secret: ${JWT_SECRET:change-this-secret-before-production}
+    jwt-expire-hours: ${JWT_EXPIRE_HOURS:24}
