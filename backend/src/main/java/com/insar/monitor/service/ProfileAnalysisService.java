@@ -165,6 +165,7 @@ public class ProfileAnalysisService {
         result.put("lon", lon);
         result.put("lat", lat);
         result.put("windowSize", windowSize);
+        result.put("sampleWindowText", windowSize + "×" + windowSize + " 像元均值");
         result.put("totalCount", series.size());
         result.put("validCount", validCount);
         result.put("productIds", productIds);
@@ -356,11 +357,7 @@ public class ProfileAnalysisService {
     }
 
     private static int normalizeWindowSize(int requestedWindowSize) {
-        int windowSize = clamp(requestedWindowSize, 1, 9);
-        if (windowSize % 2 == 0) {
-            windowSize -= 1;
-        }
-        return Math.max(1, windowSize);
+        return clamp(requestedWindowSize, 1, 25);
     }
 
     private static DateInfo firstDateInfo(String... values) {
@@ -747,14 +744,12 @@ public class ProfileAnalysisService {
                 return null;
             }
             int safeWindowSize = Math.max(1, windowSize);
-            if (safeWindowSize % 2 == 0) {
-                safeWindowSize -= 1;
-            }
-            int radius = safeWindowSize / 2;
-            int minCol = Math.max(0, center[0] - radius);
-            int maxCol = Math.min(raster.getWidth() - 1, center[0] + radius);
-            int minRow = Math.max(0, center[1] - radius);
-            int maxRow = Math.min(raster.getHeight() - 1, center[1] + radius);
+            int before = (safeWindowSize - 1) / 2;
+            int after = safeWindowSize / 2;
+            int minCol = Math.max(0, center[0] - before);
+            int maxCol = Math.min(raster.getWidth() - 1, center[0] + after);
+            int minRow = Math.max(0, center[1] - before);
+            int maxRow = Math.min(raster.getHeight() - 1, center[1] + after);
             double sum = 0;
             int count = 0;
             for (int row = minRow; row <= maxRow; row++) {

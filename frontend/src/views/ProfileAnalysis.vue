@@ -31,7 +31,17 @@
             </el-descriptions>
 
             <div class="layer-block">
-              <div class="layer-title">形变成果</div>
+              <div class="layer-title-row">
+                <div class="layer-title">形变成果</div>
+                <el-checkbox
+                  v-if="sortedProducts.length"
+                  :model-value="allProductsSelected"
+                  :indeterminate="productsSelectionIndeterminate"
+                  @change="toggleAllProducts"
+                >
+                  全选
+                </el-checkbox>
+              </div>
               <el-checkbox-group v-model="selectedProductIds">
                 <el-checkbox v-for="item in sortedProducts" :key="item.id" :label="item.id">
                   {{ item.product_name }}
@@ -63,7 +73,28 @@
 
             <div class="layer-block">
               <div class="layer-title">点选时序取样窗口</div>
-              <div class="sample-window-fixed">固定 3×3 像元均值</div>
+              <div class="sample-window-control">
+                <el-radio-group v-model="pointSampleWindowMode" size="small">
+                  <el-radio-button
+                    v-for="option in POINT_SAMPLE_WINDOW_OPTIONS"
+                    :key="option.value"
+                    :label="option.value"
+                  >
+                    {{ option.label }}
+                  </el-radio-button>
+                </el-radio-group>
+                <el-input-number
+                  v-if="pointSampleWindowMode === 'custom'"
+                  v-model="customPointSampleWindowSize"
+                  size="small"
+                  :min="1"
+                  :max="25"
+                  :step="1"
+                  :precision="0"
+                  controls-position="right"
+                />
+                <span class="sample-window-text">{{ pointSampleWindowText }}</span>
+              </div>
             </div>
 
             <div class="layer-block">
@@ -206,8 +237,11 @@
       <div class="dialog-chart-header">
         <div class="chart-actions">
           <span v-if="pickedSeriesPoint" class="series-meta">
-            {{ TIME_SERIES_SAMPLE_WINDOW_SIZE }}×{{ TIME_SERIES_SAMPLE_WINDOW_SIZE }} 像元均值
+            {{ pickedSeriesPoint.sampleWindowText || pointSampleWindowText }}
           </span>
+          <el-button size="small" :disabled="!selectedSeries.length" @click="toggleSeriesFit">
+            {{ seriesFitEnabled ? '关闭拟合平滑' : '开启拟合平滑' }}
+          </el-button>
           <el-button size="small" :disabled="!selectedSeries.length" @click="exportSeriesChart">导出图表</el-button>
         </div>
       </div>
@@ -223,7 +257,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { fromUrl as loadGeoTiff, Pool as GeoTiffPool } from 'geotiff'
+import { fromArrayBuffer as loadGeoTiffFromArrayBuffer, Pool as GeoTiffPool } from 'geotiff'
 import * as echarts from 'echarts'
 import { Aim, Check, DataAnalysis, DataLine, Location, Refresh, Upload } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -242,7 +276,13 @@ import { Fill, Circle as CircleStyle, Stroke, Style, Text } from 'ol/style'
 import { demApi, pointApi, productApi, profileAnalysisApi, projectApi } from '../api/insar'
 import { createTiandituBoundaryLayer, createTiandituImageLayer, createTiandituRoadLayer } from '../map/tianditu'
 
-const TIME_SERIES_SAMPLE_WINDOW_SIZE = 3
+const DEFAULT_POINT_SAMPLE_WINDOW_SIZE = 3
+const POINT_SAMPLE_WINDOW_OPTIONS = [
+  { label: '3×3均值', value: '3' },
+  { label: '6×6均值', value: '6' },
+  { label: '9×9均值', value: '9' },
+  { label: '自定义', value: 'custom' }
+]
 const MAX_RASTER_PREVIEW_PER_KIND = 1
 const DEFORMATION_UNIT = 'm'
 
@@ -259,6 +299,9 @@ const profileVertices = ref([])
 const profileSamples = ref([])
 const profileSampleCount = ref(300)
 const profileFitEnabled = ref(true)
+const seriesFitEnabled = ref(true)
+const pointSampleWindowMode = ref(String(DEFAULT_POINT_SAMPLE_WINDOW_SIZE))
+const customPointSampleWindowSize = ref(6)
 const profileYAxisMaxInput = ref(0)
 const profileYAxisMax = ref(null)
 const profileSampling = ref(false)
@@ -298,6 +341,7 @@ const rasterPreviewCache = new globalThis.Map()
 const rasterAvailabilityCache = new globalThis.Map()
 const PROFILE_PRODUCT_SG_WINDOW_SIZE = 7
 const PROFILE_DEM_SG_WINDOW_SIZE = 9
+const SERIES_SG_WINDOW_SIZE = 5
 const PROFILE_SG_POLYNOMIAL_ORDER = 2
 let profileChart
 let seriesChart
@@ -314,11 +358,15 @@ const riskColors = {
 
 const currentProject = computed(() => projects.value.find((item) => item.id === filters.projectId))
 const sortedProducts = computed(() => sortProductsByNameTime(products.value))
+const sortedProductIds = computed(() => sortedProducts.value.map((item) => item.id))
 const activeProducts = computed(() => sortedProducts.value.filter((item) => selectedProductIds.value.includes(item.id)))
 const activeDems = computed(() => demItems.value.filter((item) => selectedDemIds.value.includes(item.id)))
 const productRasterItems = computed(() => activeProducts.value
   .filter((item) => rasterUrl(item, 'product'))
   .map((item, order) => ({ item, kind: 'product', order })))
+const selectedProductCount = computed(() => sortedProductIds.value.filter((id) => selectedProductIds.value.includes(id)).length)
+const allProductsSelected = computed(() => sortedProductIds.value.length > 0 && selectedProductCount.value === sortedProductIds.value.length)
+const productsSelectionIndeterminate = computed(() => selectedProductCount.value > 0 && selectedProductCount.value < sortedProductIds.value.length)
 const activeRasterCount = computed(() => profileRasterItems().length)
 const profileLength = computed(() => calculateLineLength(profileVertices.value))
 const profileLengthKm = computed(() => metersToKilometers(profileLength.value))
@@ -356,6 +404,13 @@ const pointSeriesStats = computed(() => {
     maxText: values.length ? `${Math.max(...values).toFixed(2)} ${unit}` : '-'
   }
 })
+const pointSampleWindowSize = computed(() => {
+  const value = pointSampleWindowMode.value === 'custom'
+    ? customPointSampleWindowSize.value
+    : pointSampleWindowMode.value
+  return normalizePointSampleWindowSize(value)
+})
+const pointSampleWindowText = computed(() => `${pointSampleWindowSize.value}×${pointSampleWindowSize.value} 像元均值`)
 
 onMounted(async () => {
   initMap()
@@ -391,6 +446,7 @@ watch([selectedProductIds, selectedDemIds, products, demItems], () => {
 watch(profileSamples, () => nextTick(renderProfileChart), { deep: true })
 watch(profileFitEnabled, () => nextTick(renderProfileChart))
 watch(selectedSeries, () => nextTick(renderSeriesChart), { deep: true })
+watch(seriesFitEnabled, () => nextTick(renderSeriesChart))
 watch(currentProject, () => nextTick(fitProject), { deep: true })
 watch(() => mapLayerState.boundary, (visible) => {
   boundaryLayer?.setVisible(visible)
@@ -577,7 +633,7 @@ async function exportBatchPointSeriesCsv() {
     const formData = new FormData()
     formData.append('file', batchSeriesCsvFile.value)
     formData.append('productIds', rasterItems.map(({ item }) => item.id).join(','))
-    formData.append('windowSize', String(TIME_SERIES_SAMPLE_WINDOW_SIZE))
+    formData.append('windowSize', String(pointSampleWindowSize.value))
     const payload = await profileAnalysisApi.pointTimeSeriesCsv(formData)
     const blob = payload instanceof Blob
       ? payload
@@ -659,13 +715,15 @@ async function pickRasterTimeSeries(coordinate) {
       lat: coordinate[1],
       productIds: rasterItems.map(({ item }) => item.id),
       productId: rasterItems[0]?.item?.id ?? null,
-      windowSize: TIME_SERIES_SAMPLE_WINDOW_SIZE
+      windowSize: pointSampleWindowSize.value
     })
     const rows = normalizeRasterTimeSeriesRows(Array.isArray(result?.series) ? result.series : [])
     const validRows = rows.filter((item) => Number.isFinite(item.rasterValue))
     pickedSeriesPoint.value = {
       lon: coordinate[0],
-      lat: coordinate[1]
+      lat: coordinate[1],
+      sampleWindowSize: result?.windowSize || pointSampleWindowSize.value,
+      sampleWindowText: result?.sampleWindowText || pointSampleWindowText.value
     }
     selectedPoint.value = null
     selectedSeries.value = sortTimeSeriesByProductDate(rows)
@@ -696,6 +754,20 @@ function openSeriesDialog() {
 
 function toggleProfileFit() {
   profileFitEnabled.value = !profileFitEnabled.value
+}
+
+function toggleSeriesFit() {
+  seriesFitEnabled.value = !seriesFitEnabled.value
+}
+
+function toggleAllProducts(checked) {
+  selectedProductIds.value = checked ? [...sortedProductIds.value] : []
+}
+
+function normalizePointSampleWindowSize(value) {
+  const number = Math.round(Number(value))
+  if (!Number.isFinite(number)) return DEFAULT_POINT_SAMPLE_WINDOW_SIZE
+  return Math.max(1, Math.min(25, number))
 }
 
 function setProfileYAxisMaxMultiplier(multiplier) {
@@ -761,8 +833,8 @@ function normalizeRasterTimeSeriesRows(rows) {
       rasterValue: value,
       cumulative: value,
       unit: DEFORMATION_UNIT,
-      sampleWindowSize: row.sampleWindowSize || TIME_SERIES_SAMPLE_WINDOW_SIZE,
-      sampleWindowText: row.sampleWindowText || `${TIME_SERIES_SAMPLE_WINDOW_SIZE}×${TIME_SERIES_SAMPLE_WINDOW_SIZE} 像元均值`
+      sampleWindowSize: row.sampleWindowSize || pointSampleWindowSize.value,
+      sampleWindowText: row.sampleWindowText || pointSampleWindowText.value
     }
   })
 }
@@ -1436,7 +1508,7 @@ async function loadRasterSampler({ item, kind, order = 0 }, options = {}) {
   const key = `${kind}-${url}`
   if (rasterSampleCache.has(key)) return rasterSampleCache.get(key)
 
-  const samplerPromise = loadGeoTiff(url)
+  const samplerPromise = fetchGeoTiff(url)
     .then(async (tiff) => {
       const image = await tiff.getImage()
       const width = image.getWidth()
@@ -1467,6 +1539,15 @@ async function loadRasterSampler({ item, kind, order = 0 }, options = {}) {
   rasterSampleCache.set(key, samplerPromise)
   const sampler = await samplerPromise
   return options.metadataOnly ? sampler : sampler
+}
+
+async function fetchGeoTiff(url) {
+  const response = await fetch(url, { cache: 'force-cache' })
+  if (!response.ok) {
+    throw new Error(`GeoTIFF 文件读取失败：${response.status} ${response.statusText}`)
+  }
+  const buffer = await response.arrayBuffer()
+  return loadGeoTiffFromArrayBuffer(buffer)
 }
 
 function sampleExtentForImage(item, image) {
@@ -1624,11 +1705,12 @@ function buildSavitzkyGolayLayerSeries(samples, field, key) {
     x: Number(item.offset),
     y: profileLayerValue(item, field, key)
   }))
-  const finite = source.filter((item) => Number.isFinite(item.x) && Number.isFinite(item.y))
+  const interpolated = interpolateProfileSeries(source)
+  const finite = interpolated.filter((item) => Number.isFinite(item.x) && Number.isFinite(item.y))
   const windowSize = savitzkyGolayWindowSize(finite.length, profileSavitzkyGolayWindowSize(field))
   if (!windowSize) return []
 
-  return source.map((item) => {
+  return interpolated.map((item) => {
     if (!Number.isFinite(item.x) || !Number.isFinite(item.y)) return [profileDistanceValue(item.x), null]
     const neighbors = finite
       .map((neighbor) => ({
@@ -1640,6 +1722,72 @@ function buildSavitzkyGolayLayerSeries(samples, field, key) {
       .sort((a, b) => a.index - b.index)
     const smoothed = savitzkyGolayValue(neighbors, item.x)
     return [profileDistanceValue(item.x), Number.isFinite(smoothed) ? smoothed : item.y]
+  })
+}
+
+function interpolateProfileSeries(source) {
+  const result = source.map((item) => ({ ...item }))
+  let previousFiniteIndex = -1
+
+  for (let index = 0; index < result.length; index += 1) {
+    const current = result[index]
+    if (!Number.isFinite(current.x)) continue
+    if (Number.isFinite(current.y)) {
+      if (previousFiniteIndex >= 0 && index - previousFiniteIndex > 1) {
+        fillProfileGap(result, previousFiniteIndex, index)
+      }
+      previousFiniteIndex = index
+    }
+  }
+
+  return result
+}
+
+function fillProfileGap(series, startIndex, endIndex) {
+  const start = series[startIndex]
+  const end = series[endIndex]
+  if (
+    !Number.isFinite(start?.x) ||
+    !Number.isFinite(start?.y) ||
+    !Number.isFinite(end?.x) ||
+    !Number.isFinite(end?.y) ||
+    end.x === start.x
+  ) {
+    return
+  }
+
+  for (let index = startIndex + 1; index < endIndex; index += 1) {
+    const item = series[index]
+    if (!Number.isFinite(item.x) || Number.isFinite(item.y)) continue
+    const ratio = (item.x - start.x) / (end.x - start.x)
+    item.y = start.y + (end.y - start.y) * ratio
+    item.interpolated = true
+  }
+}
+
+function buildSavitzkyGolayValueSeries(values, preferredSize = SERIES_SG_WINDOW_SIZE) {
+  const source = values.map((value, index) => ({
+    index,
+    x: index,
+    y: finiteOrNull(value)
+  }))
+  const interpolated = interpolateProfileSeries(source)
+  const finite = interpolated.filter((item) => Number.isFinite(item.x) && Number.isFinite(item.y))
+  const windowSize = savitzkyGolayWindowSize(finite.length, preferredSize)
+  if (!windowSize) return values.map(finiteOrNull)
+
+  return interpolated.map((item) => {
+    if (!Number.isFinite(item.x) || !Number.isFinite(item.y)) return null
+    const neighbors = finite
+      .map((neighbor) => ({
+        ...neighbor,
+        distance: Math.abs(neighbor.index - item.index)
+      }))
+      .sort((a, b) => a.distance - b.distance || a.index - b.index)
+      .slice(0, windowSize)
+      .sort((a, b) => a.index - b.index)
+    const smoothed = savitzkyGolayValue(neighbors, item.x)
+    return Number.isFinite(smoothed) ? smoothed : item.y
   })
 }
 
@@ -1923,8 +2071,12 @@ function renderSeriesChart() {
   const isRasterSeries = series.some((item) => Object.prototype.hasOwnProperty.call(item, 'rasterValue'))
   if (isRasterSeries) {
     const unit = DEFORMATION_UNIT
+    const rawRasterValues = series.map((item) => finiteOrNull(item.rasterValue))
+    const rasterData = seriesFitEnabled.value
+      ? buildSavitzkyGolayValueSeries(rawRasterValues)
+      : rawRasterValues
     const yAxis = { type: 'value', name: `形变值（${unit}）`, axisLabel: { formatter: formatAxisLabelTwoDecimals } }
-    const rasterValues = series.map((item) => item.rasterValue).filter(Number.isFinite)
+    const rasterValues = rasterData.filter(Number.isFinite)
     applyAxisValuePadding(yAxis, rasterValues)
     seriesChart.setOption({
       tooltip: {
@@ -1938,7 +2090,7 @@ function renderSeriesChart() {
             `时间：${row.date || '-'}`,
             `经度：${Number(row.lon).toFixed(6)}`,
             `纬度：${Number(row.lat).toFixed(6)}`,
-            `取样：${row.sampleWindowText || `${TIME_SERIES_SAMPLE_WINDOW_SIZE}×${TIME_SERIES_SAMPLE_WINDOW_SIZE} 像元均值`}`,
+            `取样：${row.sampleWindowText || pointSampleWindowText.value}`,
             `形变值：${formatRasterValue(row.rasterValue, unit)}`
           ].join('<br />')
         }
@@ -1972,11 +2124,12 @@ function renderSeriesChart() {
       ],
       series: [
         {
-          name: '点位形变值',
+          name: seriesFitEnabled.value ? '点位形变值平滑' : '点位形变值',
           type: 'line',
-          smooth: true,
-          symbolSize: 7,
-          data: series.map((item) => item.rasterValue),
+          smooth: false,
+          showSymbol: !seriesFitEnabled.value,
+          symbolSize: seriesFitEnabled.value ? 0 : 7,
+          data: rasterData,
           lineStyle: { color: '#7c3aed', width: 2 },
           itemStyle: { color: '#7c3aed' }
         }
@@ -1984,12 +2137,24 @@ function renderSeriesChart() {
     }, true)
     return
   }
+  const losData = seriesFitEnabled.value
+    ? buildSavitzkyGolayValueSeries(series.map((item) => item.los))
+    : series.map((item) => finiteOrNull(item.los))
+  const verticalData = seriesFitEnabled.value
+    ? buildSavitzkyGolayValueSeries(series.map((item) => item.vertical))
+    : series.map((item) => finiteOrNull(item.vertical))
+  const cumulativeData = seriesFitEnabled.value
+    ? buildSavitzkyGolayValueSeries(series.map((item) => item.cumulative))
+    : series.map((item) => finiteOrNull(item.cumulative))
+  const yAxis = { type: 'value', name: DEFORMATION_UNIT }
+  applyAxisValuePadding(yAxis, [...losData, ...verticalData, ...cumulativeData].filter(Number.isFinite))
+
   seriesChart.setOption({
     tooltip: { trigger: 'axis' },
     legend: { top: 0 },
     grid: { left: 46, right: 18, top: 34, bottom: 50 },
     xAxis: { type: 'category', boundaryGap: false, data: series.map((item) => item.date) },
-    yAxis: { type: 'value', name: DEFORMATION_UNIT },
+    yAxis,
     dataZoom: [
       {
         type: 'inside',
@@ -2008,29 +2173,32 @@ function renderSeriesChart() {
     ],
     series: [
       {
-        name: 'LOS形变',
+        name: seriesFitEnabled.value ? 'LOS形变平滑' : 'LOS形变',
         type: 'line',
-        smooth: true,
-        symbolSize: 6,
-        data: series.map((item) => item.los),
+        smooth: false,
+        showSymbol: !seriesFitEnabled.value,
+        symbolSize: seriesFitEnabled.value ? 0 : 6,
+        data: losData,
         lineStyle: { color: '#2f80ed', width: 2 },
         itemStyle: { color: '#2f80ed' }
       },
       {
-        name: '垂向形变',
+        name: seriesFitEnabled.value ? '垂向形变平滑' : '垂向形变',
         type: 'line',
-        smooth: true,
-        symbolSize: 6,
-        data: series.map((item) => item.vertical),
+        smooth: false,
+        showSymbol: !seriesFitEnabled.value,
+        symbolSize: seriesFitEnabled.value ? 0 : 6,
+        data: verticalData,
         lineStyle: { color: '#0f7b6c', width: 2 },
         itemStyle: { color: '#0f7b6c' }
       },
       {
-        name: '累计形变',
+        name: seriesFitEnabled.value ? '累计形变平滑' : '累计形变',
         type: 'line',
-        smooth: true,
-        symbolSize: 6,
-        data: series.map((item) => item.cumulative),
+        smooth: false,
+        showSymbol: !seriesFitEnabled.value,
+        symbolSize: seriesFitEnabled.value ? 0 : 6,
+        data: cumulativeData,
         lineStyle: { color: '#d9822b', width: 2 },
         itemStyle: { color: '#d9822b' }
       }
@@ -2261,6 +2429,17 @@ function formatDistance(value) {
   font-weight: 700;
 }
 
+.layer-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.layer-title-row :deep(.el-checkbox) {
+  margin-bottom: 0;
+}
+
 .layer-block :deep(.el-checkbox) {
   display: flex;
   height: auto;
@@ -2269,17 +2448,18 @@ function formatDistance(value) {
   white-space: normal;
 }
 
-.sample-window-fixed {
-  display: inline-flex;
-  align-items: center;
-  width: fit-content;
-  min-height: 28px;
-  padding: 0 10px;
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: #f7f8fa;
-  font-size: 13px;
+.sample-window-control {
+  display: grid;
+  gap: 8px;
+}
+
+.sample-window-control :deep(.el-radio-button__inner) {
+  padding: 7px 9px;
+}
+
+.sample-window-text {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .profile-main {
